@@ -972,6 +972,7 @@
               <span class="garden-app-button">Entrar</span></a
             >
           </div>
+          <div id="gardenMetrics" class="hero-stats" aria-live="polite" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:14px"></div>
         </article>
       </section>
     </main>
@@ -1148,59 +1149,92 @@
         return Math.max(0, Math.min(100, Math.round(number)));
       }
 
-      function readSnapshotByKey(baseKey, userId) {
-        const possibleKeys = [
-          `${baseKey}_${userId}`,
-          `${baseKey}_local`,
-          baseKey,
-        ];
-        for (const key of possibleKeys) {
-          const raw = localStorage.getItem(key);
-          if (!raw) continue;
-          try {
-            return JSON.parse(raw);
-          } catch (error) {
-            console.warn("Snapshot inválido:", key, error);
-          }
-        }
-        return null;
-      }
-
-      function getExperienceProgress(experience, userId) {
-        const keys = Array.isArray(experience.snapshotKeys)
-          ? experience.snapshotKeys
-          : [];
-        for (const key of keys) {
-          const snapshot = readSnapshotByKey(key, userId);
-          if (!snapshot) continue;
-          const percentage = clampProgress(snapshot.percentage);
-          const completed = Number(snapshot.completed || 0);
-          const total = Number(snapshot.total || 21);
-          const nextDay = snapshot.nextDay || null;
-          const level = snapshot.level || "";
-          return {
-            progress: percentage,
-            progressLabel:
-              percentage >= 100 ? "Completado" : `${percentage}% completado`,
-            completed,
-            total,
-            nextDay,
-            level,
-            hasSnapshot: true,
-          };
-        }
-        return {
-          progress: 0,
-          progressLabel: "Disponible para comenzar",
-          completed: 0,
-          total: 21,
-          nextDay: 1,
-          level: "Inicio",
-          hasSnapshot: false,
+              // Lecturas exclusivamente: el dashboard nunca modifica datos de las apps.
+        const JOURNEY_CONFIG = {
+          "21dias": { table: "user_journeys", count: "completed_days", level: "level_name", total: 21 },
+          "familias": { table: "user_family_journeys", count: "completed_count", level: "journey_level", total: 14 },
+          "palabras": { table: "user_peace_journeys", count: "completed_count", level: "journey_level", total: 21 },
+          "hombre": { table: "user_home_journeys", count: "completed_count", level: "journey_level", total: 21 },
         };
-      }
-
-      function buildProgressMeta(experience) {
+        function unavailableProgress(total = 21) {
+          return { progress: 0, progressLabel: "Progreso no disponible", completed: 0,
+            total, nextDay: null, level: "", hasSnapshot: false, unavailable: true };
+        }
+        async function getExperienceProgress(client, experience, userId) {
+          const config = JOURNEY_CONFIG[experience.id];
+          if (!config) return unavailableProgress();
+          const { data, error } = await client.from(config.table).select("*")
+            .eq("user_id", userId).eq("is_active", true)
+            .order("cycle_number", { ascending: false }).limit(1).maybeSingle();
+          if (error) throw error;
+          if (!data) return { progress: 0, progressLabel: "Disponible para comenzar",
+            completed: 0, total: config.total, nextDay: 1, level: "Inicio", hasSnapshot: false };
+          const completed = Math.min(config.total, Math.max(0, Number(data[config.count]) || 0));
+          const progress = Math.round(completed / config.total * 100);
+          const nextDay = progress === 100 ? null : Math.min(config.total, Math.max(1, Number(data.current_day) || 1));
+          return { progress, progressLabel: progress === 100 ? "Completado" : `${progress}% completado`,
+            completed, total: config.total, nextDay, level: data[config.level] || "Inicio", hasSnapshot: true };
+        }
+        const EXTRA_TABLES = {
+          "21dias": [{table:"user_devotional_entries", field:"journey_id", kind:"entry", label:"Favoritos / notas / oraciones / gratitudes"}],
+          "familias": [{table:"user_family_entries",field:"journey_id",kind:"family",label:"Favoritos"}, {table:"user_family_memories",field:"journey_id",kind:"count",label:"Recuerdos"}],
+          "palabras": [{table:"user_peace_progress",field:"journey_id",kind:"peace",label:"Favoritos"},{table:"user_peace_entries",field:"journey_id",kind:"count",label:"Registros"},{table:"user_peace_pauses",field:"journey_id",kind:"count",label:"Pausas"}],
+          "hombre": [{table:"user_home_progress",field:"journey_id",kind:"home",label:"Favoritos / notas / acciones"},{table:"user_home_decisions",field:"journey_id",kind:"count",label:"Decisiones"},{table:"user_home_talks",field:"journey_id",kind:"count",label:"Conversaciones"}],
+        };
+        async function loadExtraSummary(client, experience, userId) {
+          const config = JOURNEY_CONFIG[experience.id];
+          const {data:journey,error} = await client.from(config.table).select("id")
+            .eq("user_id",userId).eq("is_active",true).order("cycle_number",{ascending:false}).limit(1).maybeSingle();
+          if(error) throw error;
+          if(!journey) return [];
+          const tasks = EXTRA_TABLES[experience.id] || [];
+          const summaries = await Promise.all(tasks.map(async task => {
+            const {data,error} = await client.from(task.table).select("*")
+              .eq("user_id",userId).eq(task.field,journey.id);
+            if(error) throw error;
+            const rows=data || [];
+            if(task.kind==="entry") return [
+              `★ ${rows.filter(r=>r.favorite).length} favoritos`,
+              `✎ ${rows.filter(r=>String(r.notes||"").trim()).length} notas`,
+              `🙏 ${rows.filter(r=>String(r.prayer||"").trim()).length} oraciones`,
+              `♡ ${rows.filter(r=>String(r.gratitude||"").trim()).length} gratitudes`];
+            if(task.kind==="home") return [
+              `★ ${rows.filter(r=>r.favorite).length} favoritos`,
+              `✎ ${rows.filter(r=>String(r.journal_text||"").trim()).length} reflexiones`,
+              `✓ ${rows.filter(r=>String(r.action_text||"").trim()).length} acciones`];
+            if(task.kind==="family" || task.kind==="peace") return [`★ ${rows.filter(r=>r.favorite).length} favoritos`];
+            return [`${rows.length} ${task.label.toLowerCase()}`];
+          }));
+          return summaries.flat();
+        }
+        // Jardín de Fe no usa un recorrido porcentual. Mostrar cantidades verificadas.
+        const GARDEN_METRICS = [
+          { table: "promise_favorites", label: "Promesas favoritas" },
+          { table: "promise_collections", label: "Colecciones de promesas" },
+          { table: "guided_prayer_favorites", label: "Oraciones favoritas" },
+          { table: "prayer_collections", label: "Colecciones de oraciones" },
+          { table: "user_petitions", label: "Peticiones guardadas" },
+          { table: "user_gratitudes", label: "Gratitudes guardadas" },
+          { table: "faith_card_favorites", label: "Tarjetas favoritas" },
+          { table: "faith_card_collections", label: "Colecciones de tarjetas" },
+        ];
+        async function renderGardenMetrics(client, userId) {
+          const holder = document.getElementById("gardenMetrics");
+          if (!holder) return;
+          const results = await Promise.all(GARDEN_METRICS.map(async metric => {
+            try {
+              const { count, error } = await client.from(metric.table)
+                .select("*", { count: "exact", head: true }).eq("user_id", userId);
+              if (error) throw error;
+              return { ...metric, count: count ?? 0 };
+            } catch (error) {
+              console.warn("No se pudo consultar " + metric.table, error);
+              return { ...metric, count: null };
+            }
+          }));
+          holder.innerHTML = results.map(item => `<div class="hero-stat"><strong>${item.count === null ? "—" : item.count}</strong><span>${escapeHTML(item.label)}</span></div>`).join("");
+        }
+function buildProgressMeta(experience) {
         const items = [];
         items.push(
           `<span class="habit-pill">${escapeHTML(experience.label)}</span>`,
@@ -1294,11 +1328,11 @@
           <div><h3>${escapeHTML(experience.title)}</h3><p>${escapeHTML(experience.description)}</p></div>
         </div>
         <div class="habit-meta">${buildProgressMeta(experience)}</div>
-        <div class="progress-line" role="progressbar" aria-label="Progreso de ${escapeHTML(experience.title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="--progress:${progress}%;"></div></div>
+        <div class="progress-line" ${experience.unavailable ? 'hidden' : ''} role="progressbar" aria-label="Progreso de ${escapeHTML(experience.title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-fill" style="--progress:${progress}%;"></div></div>
         <div class="habit-footer">
-          <span class="habit-progress-text">${progress}%</span>
+          <span class="habit-progress-text">${experience.unavailable ? "Sin conexión" : `${progress}%`}</span>
           <div class="habit-actions">
-            <a class="btn btn-primary" href="${escapeHTML(experience.href)}">${progress > 0 ? "Continuar" : "Comenzar"}</a>
+            <a class="btn btn-primary" href="${escapeHTML(experience.href)}">${experience.unavailable || progress > 0 ? "Continuar" : "Comenzar"}</a>
             <button class="btn resource-toggle" type="button" aria-expanded="false">Guía de la App, Tu Ebook y Bonos${files.length ? ` (${files.length})` : ""}</button>
           </div>
         </div>
@@ -1379,13 +1413,21 @@
           } else {
             productFiles = filesResult.data || [];
           }
-          const activeExperiences = ACTIVE_EXPERIENCES.filter((item) =>
-            hasAccess(item, entitlements),
-          ).map((item) => {
-            const progressInfo = getExperienceProgress(item, user.id);
-            return { ...item, ...progressInfo };
-          });
-          $("loadingState").classList.add("is-hidden");
+                    const activeExperiences = await Promise.all(
+            ACTIVE_EXPERIENCES.filter(item => hasAccess(item, entitlements)).map(async item => {
+              try {
+                const progress = await getExperienceProgress(client, item, user.id);
+                let extraSummary = [];
+                try { extraSummary = await loadExtraSummary(client, item, user.id); }
+                catch (extraError) { console.warn("Detalles no disponibles:",item.id,extraError); extraSummary=["Detalles no disponibles"]; }
+                return { ...item, ...progress, extraSummary };
+              } catch (progressError) {
+                console.error("Error de progreso:", item.id, progressError);
+                return { ...item, ...unavailableProgress(JOURNEY_CONFIG[item.id]?.total || 21) };
+              }
+            })
+          );
+$("loadingState").classList.add("is-hidden");
           $("collectionCount").textContent = activeExperiences.length;
           if (activeExperiences.length) {
             $("habitGrid").classList.remove("is-hidden");
