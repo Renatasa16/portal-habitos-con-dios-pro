@@ -1362,7 +1362,7 @@
         storage_folder: "21dias",
         status: "active",
         sort_order: 1,
-        shopify_url: "https://skoolrenovae.store/products/21diasmascercadedios"
+        shopify_url: "https://21dias.skoolrenovae.store"
       },
       {
         title: "Pequeños Momentos con Dios",
@@ -1372,7 +1372,7 @@
         storage_folder: "familias",
         status: "active",
         sort_order: 2,
-        shopify_url: "https://skoolrenovae.store/products/pequenos-momentos-con-dios"
+        shopify_url: "https://familia.skoolrenovae.store"
       },
       {
         title: "Cuando las Palabras Duelen",
@@ -1382,7 +1382,7 @@
         storage_folder: "palabras-duelen",
         status: "active",
         sort_order: 3,
-        shopify_url: "https://skoolrenovae.store/products/cuando-las-palabras-duelen"
+        shopify_url: "https://jovenes.skoolrenovae.store"
       },
       {
         title: "El Hombre que Edifica su Hogar",
@@ -1392,9 +1392,19 @@
         storage_folder: "hombre-edifica",
         status: "active",
         sort_order: 4,
-        shopify_url: "https://skoolrenovae.store/products/el-hombre-que-edifica-su-hogar"
+        shopify_url: "https://hombres.skoolrenovae.store"
       }
     ];
+
+    // Destinos comerciales oficiales de ImpulTienda.
+    // Se priorizan sobre shopify_url de Supabase para evitar enlaces antiguos.
+    // No afecta los permisos, recursos ni datos del catálogo.
+    const OFFICIAL_STORE_URLS = Object.freeze({
+      "21dias": "https://21dias.skoolrenovae.store",
+      "familias": "https://familia.skoolrenovae.store",
+      "palabras-duelen": "https://jovenes.skoolrenovae.store",
+      "hombre-edifica": "https://hombres.skoolrenovae.store"
+    });
 
     const APP_LINKS = {
       "21dias": {
@@ -2047,12 +2057,14 @@ const statusLabel = isActive ? "Disponible" : readableStatus(product.status);
     }
 
     function openShopify(product) {
-      if (!product.shopify_url) {
-        showToast("Este producto todavía no tiene URL de compra configurada.", true);
+      // Mantener el nombre de la función por compatibilidad con los botones actuales.
+      // Nunca usar un enlace Shopify obsoleto para los cuatro productos conocidos.
+      const url = OFFICIAL_STORE_URLS[product?.slug];
+      if (!url) {
+        showToast("Este producto todavía no tiene URL de compra oficial configurada.", true);
         return;
       }
-
-      window.open(product.shopify_url, "_blank", "noopener,noreferrer");
+      window.open(url, "_blank", "noopener,noreferrer");
     }
 
     function userHasAccess(product) {
